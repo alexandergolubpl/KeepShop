@@ -41,12 +41,14 @@ Your data stays on your device unless you turn on **family sharing**: then it is
   - a built-in price table with word forms and synonyms;
   - Gemini AI for anything unknown.
 - Price history with a chart for every product.
-- **Note:** the "📍 Prices" store comparison on the map is a **simulation**. Store chains have no public price API, so its results are estimates and are marked ≈.
+- **⚖️ Price comparison between stores** (⚖️ at the top or "⚖️ Compare" in "Recent") uses real data only: your latest receipt prices in each chain over the last six months and current leaflet deals. It shows the cheapest chain, where to buy what and how much you save, a chain table and prices for every item.
+- **Green "Cheaper at Lidl (0.36 km): 3.29 zł"** appears on an item automatically when your receipts or deals show a lower price than the list; "Apply" takes that price.
+- **Stores by region:** country and city come from GPS (OpenStreetMap), or from the time zone without GPS, or you pick the country. Stores within 3 km come from OpenStreetMap; chain lists cover 21 countries.
 
 ### Deals from store leaflets
 - "🏷 Deals" in "Recent" (or menu ⋮) finds current promotions for the items you still need to buy. Blix.pl finds the leaflet pages of the chains you pick (Biedronka, Lidl, Kaufland, Auchan and others) that contain each item, and Gemini reads the price, the old price, the discount, the conditions and the dates from the page images.
 - Items with a deal get a "🏷 −34%" badge; every deal links to its leaflet page. An optional daily check runs on start and shows a banner or an Android notification for new deals.
-- Works with a free Gemini key.
+- Works with a free Gemini key. Blix leaflets cover Poland only.
 
 ### Tidy up names and prices
 - Menu ⋮ → "🧹 Tidy up" checks every item in lists, history, favorites and the product database: expands receipt abbreviations (`PiwTyskie0,5lPus` → "Пиво Tyskie 0,5 л, банка"), fixes typos and slang, keeps your notes in brackets.
@@ -135,6 +137,8 @@ For a signed release, copy `android/keystore.properties.example` to `android/key
 | `src/promos.ts` | deals from store leaflets (Blix.pl + Gemini) |
 | `src/tidy.ts` | tidy up names and prices |
 | `src/updater.ts`, `ApkUpdaterPlugin.java` | in-app update from GitHub Releases |
+| `src/compare.ts` | price comparison between stores |
+| `src/region.ts` | region, country chains and nearby stores (OpenStreetMap) |
 | `src/swipe.ts` | swipe navigation and effects |
 | `src/native.ts` | Capacitor bridge: files, sharing, back button, Gemini key |
 | `android/` | Capacitor Android project |

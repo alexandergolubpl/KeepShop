@@ -14,6 +14,8 @@ import { initSync } from './sync';
 import { initPromos } from './promos';
 import { initTidy } from './tidy';
 import { initUpdater } from './updater';
+import { initCompare, fakeHistoryIds, applyCheaper } from './compare';
+import { activePromos } from './promos';
 import { shareText } from './native';
 import { AssociationIndex, REASON_LABEL } from './associations';
 // Поставляемая база товаров: стартовый справочник для новых установок
@@ -700,6 +702,7 @@ function buildSnapshot() {
 var syncApi = null; // var: persistState вызывается при запуске раньше этой строки; семейный доступ (src/sync.ts), создаётся при запуске
 var promosApi = null; // поиск акций (src/promos.ts)
 var tidyApi = null; // «Навести порядок»: названия и цены (src/tidy.ts)
+var compareApi = null; // сравнение цен между магазинами (src/compare.ts)
 
 function persistState() {
   const json = JSON.stringify(buildSnapshot());
@@ -730,6 +733,7 @@ function applyRemoteState(patch) {
 function saveState() {
   persistState();
   scheduleAutoPrices();
+  scheduleAutoCheaper();
   assocIndex = null; // связи пересчитаются при следующем запросе
   rebuildPickerProducts();
   renderApp();
@@ -917,6 +921,20 @@ function fillMissingPrices() {
 var autoPricesTimer = 0; // var: saveState может вызваться раньше этой строки
 var autoPricesAiAt = 0;
 var autoPricesTried = new Set();
+// Зелёное «Дешевле в …»: пересчитывается само по чекам и акциям после каждого изменения.
+var autoCheaperTimer = null; // var — функция может вызваться до этой строки при запуске
+function scheduleAutoCheaper() {
+  clearTimeout(autoCheaperTimer);
+  autoCheaperTimer = setTimeout(runAutoCheaper, 1500);
+}
+function runAutoCheaper() {
+  try {
+    if (!localStorage.getItem('keepshop_mig_fakeprices_v1')) return; // сначала разовая чистка имитации
+    const items = state.lists.flatMap(l => l.items).filter(i => !i.checked && i.name);
+    if (!items.length) return;
+    if (applyCheaper(state, items, activePromos()).changed) { persistState(); renderApp(); }
+  } catch (e) { console.warn('auto cheaper', e); }
+}
 function scheduleAutoPrices() {
   clearTimeout(autoPricesTimer);
   autoPricesTimer = setTimeout(runAutoPrices, 15000);
@@ -1203,7 +1221,7 @@ function renderItemCardHTML(list, item, itemIdx, totalCount, isReadOnly) {
       ${savingsPerUnit > 0.01 ? `
         <div class="mt-2 flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/80 text-[11px]">
           <div class="text-emerald-900 dark:text-emerald-300 break-words">
-            <span class="font-bold">Дешевле в ${escapeHTML(alt.chain || alt.storeName)} (${alt.distanceKm} км):</span>
+            <span class="font-bold">Дешевле в ${escapeHTML(alt.chain || alt.storeName)}${alt.distanceKm != null ? ` (${String(alt.distanceKm).replace('.', ',')} км)` : ''}${alt.promo ? ' 🏷' : ''}:</span>
             <span class="font-extrabold">${formatMoney(alt.price)}</span>
             <span class="text-emerald-600 font-bold">(−${formatMoney(savingsPerUnit * item.qty)})</span>
           </div>
@@ -1378,7 +1396,7 @@ function renderMainListView() {
         ${!isReadOnly ? `
           <div class="flex flex-wrap items-center gap-1.5">
             <button type="button" data-action="open-picker" data-list-id="${list.id}" class="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold">🧺 Подобрать</button>
-            ${items.length ? `<button type="button" data-action="load-store-prices-list" data-list-id="${list.id}" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold" title="Ориентировочные цены по сетям рядом">📍 Цены</button>` : ''}
+            ${items.length ? `<button type="button" data-action="load-store-prices-list" data-list-id="${list.id}" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold" title="Сравнить цены между магазинами">⚖️ Сравнить</button>` : ''}
             <button type="button" data-action="open-picker" data-pk-tab="recipe" data-list-id="${list.id}" class="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-300 text-xs font-bold">🍲 Из блюда</button>
             ${items.some(i => !i.checked) ? `<button type="button" data-action="open-promos" class="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold" title="Найти акции в магазинах на товары из списка">🏷 Акции</button>` : ''}
             ${items.some(i => !(Number(i.price) > 0)) ? `<button type="button" data-action="ai-prices" data-list-id="${list.id}" class="px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold" title="Оценить цены товаров без цены через Gemini">✨ Оценить цены (${items.filter(i => !(Number(i.price) > 0)).length})</button>` : ''}
@@ -1455,7 +1473,7 @@ function renderListsView() {
         <!-- Action Chips -->
         <div class="flex flex-wrap items-center gap-1.5 mb-3">
           <button type="button" data-action="load-store-prices-list" data-list-id="${list.id}" class="px-2.5 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold">
-            📍 Цены
+            ⚖️ Сравнить
           </button>
           <button type="button" data-action="collab-list" data-list-id="${list.id}" class="px-2.5 py-1 rounded-xl bg-blue-600/10 hover:bg-blue-600/20 text-blue-700 dark:text-blue-300 text-[11px] font-bold">
             👥 Участники (${list.collaborators.length})
@@ -3027,7 +3045,7 @@ document.addEventListener('click', (e) => {
 
   if (action === 'open-picker') openPicker(listId, actBtn.dataset.pkTab || 'popular');
   else if (action === 'open-promos') { e.stopPropagation(); promosApi?.open(actBtn.dataset.promoName || undefined); return; }
-  else if (action === 'load-store-prices-list') openStorePricesModal(listId);
+  else if (action === 'load-store-prices-list') compareApi?.open(listId);
   else if (action === 'open-price-history') openProductPriceHistoryModal(actBtn.dataset.productName);
   else if (action === 'set-list-color' && list) {
     list.color = actBtn.dataset.color || '#ffffff';
@@ -3037,7 +3055,8 @@ document.addEventListener('click', (e) => {
     if (item && item.cheaperAlt) {
       const before = { price: item.price, storeName: item.storeName, productUrl: item.productUrl, cheaperAlt: structuredClone(item.cheaperAlt) };
       const historyBefore = structuredClone(state.priceHistory);
-      item.price = item.cheaperAlt.price; item.priceEstimated = true;
+      // цена из чека или газетки (src/compare.ts) — настоящая, не «≈»
+      item.price = item.cheaperAlt.price; item.priceEstimated = false;
       item.storeName = item.cheaperAlt.chain || item.cheaperAlt.storeName;
       item.productUrl = buildProductStoreUrl(item.name, item.storeName);
       item.cheaperAlt = null; // цена «дешевле» — тоже имитация, в историю не пишем
@@ -3510,7 +3529,7 @@ document.getElementById('closeSearchBtn')?.addEventListener('click', () => {
   renderApp();
 });
 
-document.getElementById('headerStorePricesBtn')?.addEventListener('click', () => openStorePricesModal());
+document.getElementById('headerStorePricesBtn')?.addEventListener('click', () => compareApi?.open());
 document.getElementById('fetchStorePricesBtn')?.addEventListener('click', executeStorePriceFetch);
 
 document.getElementById('applyCheapestEverywhereBtn')?.addEventListener('click', () => {
@@ -4204,7 +4223,7 @@ promosApi = initPromos({
     const lists = [main, ...state.lists.filter(l => l.id !== main.id)];
     return [...new Map(lists.flatMap(l => l.items || []).filter(i => !i.checked && i.name).map(i => [normName(i.name), i.name])).values()];
   },
-  onChanged: () => renderApp(),
+  onChanged: () => { renderApp(); scheduleAutoCheaper(); },
   toast: (m) => showToast(m),
 });
 document.getElementById('menuPromosBtn')?.addEventListener('click', () => promosApi.open());
@@ -4220,6 +4239,34 @@ tidyApi = initTidy({
   hasKey: () => { try { return !!localStorage.getItem('keepshop_gemini_api_key'); } catch (e) { return false; } },
 });
 document.getElementById('menuTidyBtn')?.addEventListener('click', () => tidyApi.open());
+compareApi = initCompare({
+  getState: () => state,
+  activePromos: () => activePromos(),
+  openPromos: () => promosApi?.open(),
+  formatMoney: (n) => formatMoney(n),
+  save: () => saveState(),
+  makeUndo: (keys, label) => makeStateUndo(keys, label),
+  toast: (m, undo) => showToast(m, undo || null),
+});
+// Разовая чистка: старое «📍 Цены» записывало в историю выдуманные цены сетей (и «дешевле в …»),
+// плюс демо-записи первого запуска. Они мешают честному сравнению. Перед чисткой — копия базы.
+function cleanupFakePrices() {
+  const FLAG = 'keepshop_mig_fakeprices_v1';
+  try { if (localStorage.getItem(FLAG)) { scheduleAutoCheaper(); return; } } catch (e) { return; }
+  const fake = fakeHistoryIds(state.priceHistory);
+  const alts = [...state.lists.flatMap(l => l.items), ...state.favorite, ...state.backlog].filter(i => i.cheaperAlt);
+  const done = () => { try { localStorage.setItem(FLAG, String(Date.now())); } catch (e) {} };
+  if (!fake.size && !alts.length) { done(); scheduleAutoCheaper(); return; }
+  createBackup('before-cleanup').catch(() => null).then(() => {
+    state.priceHistory = state.priceHistory.filter(p => !fake.has(p.id));
+    alts.forEach(i => { i.cheaperAlt = null; });
+    done();
+    saveState(); // после флага — saveState сразу пересчитает настоящие «дешевле в …»
+    console.info('KeepShop: removed simulated prices', fake.size, 'and cheaper hints', alts.length);
+  });
+}
+// после запуска: модуль копий (initBackups) и восстановление из памяти телефона должны быть готовы
+setTimeout(cleanupFakePrices, 3000);
 const updaterApi = initUpdater({ backup: (reason) => createBackup(reason), toast: (m) => showToast(m) });
 document.getElementById('menuUpdateBtn')?.addEventListener('click', () => updaterApi.open());
 updaterApi.autoCheck();

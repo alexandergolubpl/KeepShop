@@ -7,6 +7,7 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { getGeminiKey, isNative, setModalBackHandler } from './native';
 import { normName } from './price-hints';
+import { getRegion, regionChains } from './region';
 
 export interface Promo {
   /** нормализованное название товара из списка (ключ для меток) */
@@ -47,7 +48,12 @@ export interface PromoHost {
 }
 
 export const ALL_STORES = ['Biedronka', 'Lidl', 'Kaufland', 'Auchan', 'Carrefour', 'Netto', 'Dino', 'Aldi', 'Żabka', 'Stokrotka', 'Intermarche', 'POLOmarket', 'Lewiatan', 'Leclerc', 'Selgros', 'Makro', 'Rossmann', 'Hebe', 'Pepco', 'Action'];
-const DEFAULT_STORES = ['Biedronka', 'Lidl', 'Kaufland', 'Auchan', 'Carrefour', 'Netto', 'Dino', 'Aldi'];
+/** Газетки Blix есть только для Польши. */
+export const promosSupported = () => getRegion().country === 'pl';
+/** Сети для выбора: сначала те, что рядом (src/region.ts), затем остальные польские. */
+const storesForRegion = () => [...new Set([...regionChains().filter(s => ALL_STORES.includes(s)), ...ALL_STORES])];
+/** По умолчанию — 8 сетей: рядом с вами, затем самые крупные. */
+const defaultStores = () => storesForRegion().slice(0, 8);
 
 const CACHE_KEY = 'keepshop_promos';
 const SETTINGS_KEY = 'keepshop_promos_settings';
@@ -74,11 +80,11 @@ function loadSettings(): PromoSettings {
   try {
     const s = JSON.parse(ls.get(SETTINGS_KEY) || '{}');
     return {
-      stores: Array.isArray(s.stores) && s.stores.length ? s.stores : DEFAULT_STORES,
+      stores: Array.isArray(s.stores) && s.stores.length ? s.stores : defaultStores(),
       city: typeof s.city === 'string' ? s.city : '',
       daily: s.daily !== false,
     };
-  } catch { return { stores: DEFAULT_STORES, city: '', daily: true }; }
+  } catch { return { stores: defaultStores(), city: '', daily: true }; }
 }
 function loadCache(): PromoCache | null {
   try { const c = JSON.parse(ls.get(CACHE_KEY) || 'null'); return c && Array.isArray(c.promos) ? c : null; } catch { return null; }
@@ -329,6 +335,11 @@ export async function searchPromos(
   return { promos: checked, sources: [...sources.values()].filter(s => checked.some(p => p.url === s.uri)), model, failed };
 }
 
+/** Действующие акции из кэша (для сравнения цен). */
+export function activePromos(): Promo[] {
+  return (loadCache()?.promos || []).filter(p => isActive(p));
+}
+
 // ---------- интерфейс ----------
 
 export interface PromosApi {
@@ -392,7 +403,7 @@ export function initPromos(host: PromoHost): PromosApi {
   function renderSettings(): void {
     $('#promosSettings').innerHTML = `
       <div class="font-bold text-slate-600 dark:text-zinc-300">Магазины</div>
-      <div class="flex flex-wrap gap-1.5">${ALL_STORES.map(st => {
+      <div class="flex flex-wrap gap-1.5">${storesForRegion().map(st => {
         const on = settings.stores.includes(st);
         return `<button type="button" data-pr-store="${esc(st)}" class="px-2.5 py-1 rounded-full border font-semibold ${on ? 'bg-amber-500 border-amber-500 text-white' : 'border-slate-300 dark:border-zinc-600 text-slate-600 dark:text-zinc-300'}">${esc(st)}</button>`;
       }).join('')}</div>
@@ -433,6 +444,11 @@ export function initPromos(host: PromoHost): PromosApi {
       </div>
       ${error ? `<div class="mt-2 p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-xs">${esc(error)}</div>` : ''}`;
     const body = $('#promosBody');
+    if (!promosSupported()) {
+      body.innerHTML = '<div class="text-sm text-slate-500 dark:text-zinc-400 py-8 text-center">Поиск акций работает по польским газеткам (Blix.pl). Для вашего региона их пока нет — сравнение цен по чекам доступно в «⚖️ Сравнение цен».</div>';
+      $('#promosHead').innerHTML = '';
+      return;
+    }
     if (!names.length && !cache) { body.innerHTML = '<div class="text-center text-sm text-slate-400 py-12">Добавьте товары в список — и здесь появятся акции на них.</div>'; return; }
     if (!cache) {
       body.innerHTML = `<div class="text-sm text-slate-500 dark:text-zinc-400 py-6 space-y-2">
@@ -551,7 +567,7 @@ export function initPromos(host: PromoHost): PromosApi {
     open,
     badgeFor: (name) => best.get(normName(name)) || null,
     autoCheck() {
-      if (!settings.daily || (cache && Date.now() - cache.at < DAY - 3_600_000)) return;
+      if (!promosSupported() || !settings.daily || (cache && Date.now() - cache.at < DAY - 3_600_000)) return;
       // не мешаем запуску: ждём, пока приложение отрисуется и подтянет данные семьи
       setTimeout(() => { if (navigator.onLine !== false) void run(true); }, 8000);
     },
