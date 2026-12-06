@@ -11,6 +11,8 @@ export interface Region {
   at: number;
 }
 
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
+
 export interface NearbyStore { chain: string; name: string; lat: number; lng: number; distanceKm: number; address: string }
 export interface ChainNearby { chain: string; distanceKm: number; count: number; nearest: NearbyStore }
 
@@ -112,7 +114,7 @@ function getPosition(): Promise<{ lat: number; lng: number }> {
 /** Страна и город по координатам (OpenStreetMap Nominatim). */
 export async function reverseGeocode(lat: number, lng: number): Promise<{ country: string; city: string }> {
   const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&zoom=10&lat=${lat}&lon=${lng}&accept-language=ru`, { signal: AbortSignal.timeout(15000) });
-  if (!r.ok) throw new Error(`OSM: HTTP ${r.status}`);
+  if (!r.ok) throw new Error(`Не удалось узнать город по карте OpenStreetMap (HTTP ${r.status}), попробуйте позже`);
   const j = await r.json();
   const a = j.address || {};
   return { country: String(a.country_code || '').toLowerCase(), city: a.city || a.town || a.village || a.municipality || a.county || '' };
@@ -168,14 +170,64 @@ export function parseOverpass(json: { elements?: { lat?: number; lon?: number; c
 }
 
 /** Настоящие магазины в радиусе (OpenStreetMap). Кэш на 3 дня. */
+const NEARBY_FAIL_KEY = 'keepshop_nearby_failed';
+/** Недавно не удалось получить магазины — не дёргаем серверы автоматически при каждом открытии. */
+export function nearbyRecentlyFailed(): boolean {
+  return Date.now() - (Number(ls.get(NEARBY_FAIL_KEY)) || 0) < 15 * 60_000;
+}
+
+// Публичные серверы Overpass часто перегружены (502/504/429) или отдают ошибку с кодом 200,
+// поэтому пробуем несколько по очереди и повторяем с паузой. User-Agent обязателен для части серверов
+// (из WebView его задать нельзя, поэтому на телефоне запрос идёт через нативный HTTP).
+const OVERPASS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+];
+const OVERPASS_OK_KEY = 'keepshop_overpass_ok';
+const UA = 'KeepShop (Android shopping list app; +https://github.com/alexandergolubpl/KeepShop)';
+
+async function overpassOnce(url: string, q: string): Promise<{ status: number; text: string }> {
+  const body = 'data=' + encodeURIComponent(q);
+  const headers = { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' };
+  if (Capacitor.isNativePlatform()) {
+    const r = await CapacitorHttp.post({ url, data: body, headers: { ...headers, 'User-Agent': UA }, responseType: 'text', connectTimeout: 10000, readTimeout: 45000 });
+    return { status: r.status, text: typeof r.data === 'string' ? r.data : JSON.stringify(r.data) };
+  }
+  const r = await fetch(url, { method: 'POST', body, headers, signal: AbortSignal.timeout(45000) });
+  return { status: r.status, text: await r.text() };
+}
+
+async function overpass(q: string): Promise<unknown> {
+  let busy = 0;
+  const good = ls.get(OVERPASS_OK_KEY) || '';
+  const servers = [...new Set([good, ...OVERPASS].filter(u => OVERPASS.includes(u)))]; // сначала тот, что ответил в прошлый раз
+  for (let round = 0; round < 2; round++) {
+    if (round) await new Promise(r => setTimeout(r, 4000));
+    for (const url of servers) {
+      try {
+        const { status, text } = await overpassOnce(url, q);
+        if (status === 200) {
+          try { const j = JSON.parse(text); if (Array.isArray(j?.elements)) { ls.set(OVERPASS_OK_KEY, url); return j; } } catch { /* ошибка сервера в виде HTML */ }
+        }
+        busy++;
+      } catch { busy++; }
+    }
+  }
+  throw new Error(busy ? 'Серверы карт OpenStreetMap сейчас перегружены — магазины рядом обновятся позже. Сравнение по чекам и сети региона работают и без этого.' : 'Нет связи с OpenStreetMap');
+}
+
 export async function findNearby(lat: number, lng: number, radiusKm = 3, force = false): Promise<NearbyCache> {
   const c = getNearbyCached();
   if (!force && c && Date.now() - c.at < NEARBY_TTL && distanceKm(c.lat, c.lng, lat, lng) < 1 && c.radiusKm >= radiusKm) return c;
   const R = Math.round(radiusKm * 1000);
   const q = `[out:json][timeout:25];(nwr["shop"~"^(supermarket|convenience|discount|chemist|general|department_store|variety_store|wholesale)$"](around:${R},${lat},${lng}););out center tags 400;`;
-  const r = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: AbortSignal.timeout(30000) });
-  if (!r.ok) throw new Error(`OSM: HTTP ${r.status}`);
-  const parsed = parseOverpass(await r.json(), lat, lng, CHAINS[getRegion().country]?.chains || []);
+  let json: Parameters<typeof parseOverpass>[0];
+  try { json = await overpass(q) as typeof json; }
+  catch (e) { ls.set(NEARBY_FAIL_KEY, String(Date.now())); throw e; }
+  ls.set(NEARBY_FAIL_KEY, '');
+  const parsed = parseOverpass(json, lat, lng, CHAINS[getRegion().country]?.chains || []);
   const cache: NearbyCache = { lat, lng, radiusKm, at: Date.now(), ...parsed };
   ls.set(NEARBY_KEY, JSON.stringify(cache));
   return cache;

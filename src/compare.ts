@@ -5,7 +5,7 @@
 import { normName, canonicalKey } from './price-hints';
 import { setModalBackHandler } from './native';
 import {
-  CHAINS, getRegion, regionChains, matchChain, detectRegion, setManualCountry, findNearby, getNearbyCached, type Region,
+  CHAINS, getRegion, regionChains, matchChain, detectRegion, setManualCountry, findNearby, getNearbyCached, nearbyRecentlyFailed, type Region,
 } from './region';
 
 export interface CmpItem { id?: string; name: string; qty?: number; unit?: string; price?: number; priceEstimated?: boolean; checked?: boolean; cheaperAlt?: unknown }
@@ -178,7 +178,7 @@ export function initCompare(host: CompareHost): CompareApi {
         <select id="cmpCountry" class="flex-1 px-2 rounded-xl bg-slate-100 dark:bg-zinc-800 font-semibold outline-none">${options}</select>
       </div>
       ${r.lat != null ? `<button type="button" data-cmp="nearby" ${busyRegion ? 'disabled' : ''} class="w-full py-2 rounded-xl bg-slate-100 dark:bg-zinc-800 font-bold">${busyRegion === 'nearby' ? '⏳ Ищу магазины рядом…' : '🔄 Обновить магазины рядом (3 км)'}</button>` : ''}
-      ${regionError ? `<div class="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300">${esc(regionError)}</div>` : ''}
+      ${regionError ? `<div class="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300">${esc(regionError)}</div>` : ''}
       <div class="text-slate-500">Сети региона: ${esc(regionChains(r).slice(0, 14).join(', '))}</div>
       ${near?.stores.length ? `<details><summary class="cursor-pointer font-bold text-slate-600 dark:text-zinc-300">Магазины рядом (${near.stores.length})</summary>
         <div class="mt-1 space-y-0.5 max-h-48 overflow-y-auto">${near.stores.slice(0, 60).map(s => `<div class="flex justify-between gap-2"><span class="truncate">${esc(s.chain)}${s.address ? ` · <span class="text-slate-400">${esc(s.address)}</span>` : ''}</span><span class="shrink-0 tabular-nums">${String(s.distanceKm).replace('.', ',')} км</span></div>`).join('')}</div></details>` : ''}
@@ -288,7 +288,7 @@ export function initCompare(host: CompareHost): CompareApi {
       // регион ещё не определялся по GPS — пробуем (Android спросит разрешение один раз)
       const r = getRegion();
       if (r.source === 'guess' && !busyRegion) void runRegion('gps');
-      else if (r.lat != null && r.lng != null && !getNearbyCached()) void runRegion('nearby');
+      else if (r.lat != null && r.lng != null && !getNearbyCached() && !nearbyRecentlyFailed()) void runRegion('nearby');
     },
   };
 }
